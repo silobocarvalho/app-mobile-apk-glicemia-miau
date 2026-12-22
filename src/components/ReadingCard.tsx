@@ -10,10 +10,16 @@ import { formatMedicationItem } from '@/utils/medicationUtils';
 interface ReadingCardProps {
   reading: Reading;
   thresholds: GlucoseThresholds;
+  expandNotes?: boolean;
   onPress: () => void;
 }
 
-export function ReadingCard({ reading, thresholds, onPress }: ReadingCardProps) {
+export function ReadingCard({
+  reading,
+  thresholds,
+  expandNotes = false,
+  onPress,
+}: ReadingCardProps) {
   const renderSyncIcon = () => {
     if (reading.syncStatus === 'synced') {
       return <CheckCircle2 size={14} color={COLORS.success} />;
@@ -54,7 +60,7 @@ export function ReadingCard({ reading, thresholds, onPress }: ReadingCardProps) 
       {reading.notes.trim().length > 0 ? (
         <View style={styles.notesRow}>
           <StickyNote size={13} color={COLORS.textMuted} style={styles.notesIcon} />
-          <Text style={styles.notesText} numberOfLines={2}>
+          <Text style={styles.notesText} numberOfLines={expandNotes ? undefined : 2}>
             {reading.notes.trim()}
           </Text>
         </View>
