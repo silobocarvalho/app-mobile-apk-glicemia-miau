@@ -61,6 +61,12 @@ export default function HistoryScreen() {
     return computeGlucoseStats(recent, petProfile.thresholds);
   }, [readings, petProfile.thresholds]);
 
+  const stats30d = useMemo(() => {
+    const cutoff = daysAgoIsoDate(29);
+    const recent = readings.filter((r) => r.date >= cutoff);
+    return computeGlucoseStats(recent, petProfile.thresholds);
+  }, [readings, petProfile.thresholds]);
+
   const handleRefresh = async () => {
     setRefreshing(true);
     try {
@@ -138,42 +144,58 @@ export default function HistoryScreen() {
           </Pressable>
         </View>
       ) : (
-        <View style={styles.statsStrip}>
-          <View style={styles.statCard}>
-            <Text style={styles.statLabel}>Última</Text>
-            <Text
-              style={[
-                styles.statValue,
-                lastLevelMeta ? { color: lastLevelMeta.text } : null,
-              ]}
-            >
-              {lastReading ? `${lastReading.glucoseMgDl}` : '—'}
-            </Text>
-            <Text style={styles.statUnit}>
-              {lastReading ? `${lastReading.time} · mg/dL` : 'sem dados'}
-            </Text>
+        <View style={styles.statsGrid}>
+          <View style={styles.statsRow}>
+            <View style={styles.statCard}>
+              <Text style={styles.statLabel}>Última</Text>
+              <Text
+                style={[
+                  styles.statValue,
+                  lastLevelMeta ? { color: lastLevelMeta.text } : null,
+                ]}
+              >
+                {lastReading ? `${lastReading.glucoseMgDl}` : '—'}
+              </Text>
+              <Text style={styles.statUnit}>
+                {lastReading ? `${lastReading.time} · mg/dL` : 'sem dados'}
+              </Text>
+            </View>
+
+            <View style={styles.statCard}>
+              <Text style={styles.statLabel}>Mín / Máx 7d</Text>
+              <Text style={styles.statValueSm}>
+                {stats7d.min !== null && stats7d.max !== null
+                  ? `${stats7d.min} / ${stats7d.max}`
+                  : '—'}
+              </Text>
+              <Text style={styles.statUnit}>mg/dL</Text>
+            </View>
           </View>
 
-          <View style={styles.statCard}>
-            <Text style={styles.statLabel}>Média 7 dias</Text>
-            <Text style={styles.statValue}>
-              {stats7d.average !== null ? `${stats7d.average}` : '—'}
-            </Text>
-            <Text style={styles.statUnit}>
-              {stats7d.count > 0
-                ? `${stats7d.count} mediç${stats7d.count > 1 ? 'ões' : 'ão'}`
-                : 'última semana'}
-            </Text>
-          </View>
+          <View style={styles.statsRow}>
+            <View style={styles.statCard}>
+              <Text style={styles.statLabel}>Média 7 dias</Text>
+              <Text style={styles.statValue}>
+                {stats7d.average !== null ? `${stats7d.average}` : '—'}
+              </Text>
+              <Text style={styles.statUnit}>
+                {stats7d.count > 0
+                  ? `${stats7d.count} mediç${stats7d.count > 1 ? 'ões' : 'ão'}`
+                  : 'última semana'}
+              </Text>
+            </View>
 
-          <View style={styles.statCard}>
-            <Text style={styles.statLabel}>Mín / Máx 7d</Text>
-            <Text style={styles.statValueSm}>
-              {stats7d.min !== null && stats7d.max !== null
-                ? `${stats7d.min} / ${stats7d.max}`
-                : '—'}
-            </Text>
-            <Text style={styles.statUnit}>mg/dL</Text>
+            <View style={styles.statCard}>
+              <Text style={styles.statLabel}>Média 30 dias</Text>
+              <Text style={styles.statValue}>
+                {stats30d.average !== null ? `${stats30d.average}` : '—'}
+              </Text>
+              <Text style={styles.statUnit}>
+                {stats30d.count > 0
+                  ? `${stats30d.count} mediç${stats30d.count > 1 ? 'ões' : 'ão'}`
+                  : 'último mês'}
+              </Text>
+            </View>
           </View>
         </View>
       )}
@@ -363,11 +385,14 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: COLORS.primaryDark,
   },
-  statsStrip: {
-    flexDirection: 'row',
-    gap: 10,
+  statsGrid: {
+    gap: 8,
     paddingHorizontal: 16,
     marginBottom: 8,
+  },
+  statsRow: {
+    flexDirection: 'row',
+    gap: 8,
   },
   statCard: {
     flex: 1,
@@ -375,8 +400,8 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
     borderColor: COLORS.border,
-    paddingVertical: 10,
-    paddingHorizontal: 10,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
   },
   statLabel: {
     fontSize: 11,
