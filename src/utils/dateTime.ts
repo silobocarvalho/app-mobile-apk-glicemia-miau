@@ -140,10 +140,15 @@ function isValidCalendarDate(year: number, month: number, day: number): boolean 
 }
 
 /**
- * Parses flexible time strings: "20:20", "9:05", "19:00:00", "19h20".
+ * Parses flexible time strings: "20:20", "9:05", "19:00:00", "19h20", "08;10".
  */
 export function parseFlexibleTime(raw: string): string | null {
-  const cleaned = raw.trim().toLowerCase().replace('h', ':').replace(/\s+/g, '');
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace('h', ':')
+    .replace(';', ':')
+    .replace(/\s+/g, '');
   if (!cleaned) return null;
 
   const match = /^(\d{1,2}):(\d{1,2})(?::\d{1,2})?$/.exec(cleaned);

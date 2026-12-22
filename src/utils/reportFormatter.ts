@@ -171,25 +171,39 @@ export function buildPdfHtml(
   <meta charset="UTF-8" />
   <title>Relatório de Glicemia — ${escapeHtml(petProfile.name)}</title>
   <style>
+    @page {
+      size: A4;
+      margin: 14mm;
+    }
     * { box-sizing: border-box; }
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       color: #0F172A;
       margin: 0;
-      padding: 24px;
+      padding: 16px;
       background: #FFFFFF;
     }
     .header {
+      display: table;
+      width: 100%;
       border-bottom: 2px solid #0D9488;
-      padding-bottom: 14px;
-      margin-bottom: 18px;
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-end;
+      padding-bottom: 12px;
+      margin-bottom: 16px;
+    }
+    .header-left {
+      display: table-cell;
+      vertical-align: bottom;
+    }
+    .header-right {
+      display: table-cell;
+      vertical-align: bottom;
+      text-align: right;
+      font-size: 11px;
+      color: #64748B;
     }
     h1 {
       margin: 0;
-      font-size: 22px;
+      font-size: 21px;
       color: #0F766E;
     }
     .subtitle {
@@ -197,31 +211,30 @@ export function buildPdfHtml(
       font-size: 13px;
       color: #475569;
     }
-    .meta {
-      text-align: right;
-      font-size: 11px;
-      color: #64748B;
-    }
-    .stats-grid {
-      display: flex;
-      gap: 10px;
-      margin-bottom: 16px;
+    .stats-table {
+      display: table;
+      width: 100%;
+      border-collapse: separate;
+      border-spacing: 8px 0;
+      margin: 0 -8px 14px -8px;
     }
     .stat-card {
-      flex: 1;
+      display: table-cell;
+      width: 25%;
       background: #F8FAFC;
       border: 1px solid #E2E8F0;
-      border-radius: 10px;
+      border-radius: 8px;
       padding: 10px 12px;
+      vertical-align: top;
     }
     .stat-label {
-      font-size: 11px;
+      font-size: 10px;
       color: #64748B;
       text-transform: uppercase;
       letter-spacing: 0.4px;
     }
     .stat-value {
-      font-size: 18px;
+      font-size: 17px;
       font-weight: 700;
       color: #0F172A;
       margin-top: 3px;
@@ -229,53 +242,55 @@ export function buildPdfHtml(
     .legend {
       font-size: 11px;
       color: #475569;
-      margin-bottom: 14px;
+      margin-bottom: 12px;
     }
     .legend span {
       margin-right: 12px;
       font-weight: 600;
     }
-    table {
+    table.data-table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 12px;
+      font-size: 11px;
     }
-    th {
+    table.data-table th {
       background: #0F766E;
       color: #FFFFFF;
       text-align: left;
-      padding: 9px 10px;
+      padding: 8px 9px;
       font-weight: 600;
     }
-    td {
+    table.data-table td {
       border-bottom: 1px solid #E2E8F0;
-      padding: 9px 10px;
+      padding: 7px 9px;
       vertical-align: top;
     }
-    tr:nth-child(even) td {
+    table.data-table tr {
+      page-break-inside: avoid;
+    }
+    table.data-table tr:nth-child(even) td {
       background: #F8FAFC;
     }
     .nowrap { white-space: nowrap; }
     .glucose-badge {
       display: inline-block;
-      padding: 3px 8px;
+      padding: 2px 7px;
       border-radius: 999px;
       font-weight: 700;
-      font-size: 12px;
+      font-size: 11px;
     }
     .meds-wrap {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 4px;
+      line-height: 1.6;
     }
     .med-pill {
       display: inline-block;
       background: #F0FDFA;
       border: 1px solid #99F6E4;
       color: #115E59;
-      border-radius: 6px;
-      padding: 2px 7px;
-      font-size: 11px;
+      border-radius: 5px;
+      padding: 1px 6px;
+      margin: 0 4px 3px 0;
+      font-size: 10.5px;
       font-weight: 600;
     }
     .muted { color: #94A3B8; }
@@ -285,7 +300,7 @@ export function buildPdfHtml(
       padding: 24px;
     }
     .footer {
-      margin-top: 18px;
+      margin-top: 16px;
       font-size: 10px;
       color: #94A3B8;
       text-align: center;
@@ -294,17 +309,17 @@ export function buildPdfHtml(
 </head>
 <body>
   <div class="header">
-    <div>
+    <div class="header-left">
       <h1>Relatório de Glicemia — ${escapeHtml(petProfile.name)}</h1>
       <p class="subtitle">Período: ${escapeHtml(periodLabel)}</p>
     </div>
-    <div class="meta">
+    <div class="header-right">
       Gerado em ${escapeHtml(formatDateTimePtBr(generatedAtMs))}<br />
       App Glicemia ${escapeHtml(petProfile.name)}
     </div>
   </div>
 
-  <div class="stats-grid">
+  <div class="stats-table">
     <div class="stat-card">
       <div class="stat-label">Total de medições</div>
       <div class="stat-value">${stats.count}</div>
@@ -331,7 +346,7 @@ export function buildPdfHtml(
     <span style="color:#C2410C;">● &gt; ${petProfile.thresholds.elevatedMax} mg/dL (Alta)</span>
   </div>
 
-  <table>
+  <table class="data-table">
     <thead>
       <tr>
         <th>Data</th>

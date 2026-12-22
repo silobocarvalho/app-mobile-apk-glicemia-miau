@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   FileText,
+  Printer,
   Share2,
   Upload,
 } from 'lucide-react-native';
@@ -21,7 +22,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useApp } from '@/context/AppContext';
 import { getExistingDedupeKeys } from '@/db/readingsRepository';
-import { shareCsvReport, sharePdfReport } from '@/services/reportShareService';
+import {
+  printPdfReport,
+  shareCsvReport,
+  sharePdfReport,
+} from '@/services/reportShareService';
 import { COLORS } from '@/theme/colors';
 import { CsvImportPreview } from '@/types/models';
 import { daysAgoIsoDate, formatDateShortPtBr } from '@/utils/dateTime';
@@ -41,7 +46,7 @@ const PERIODS: { key: PeriodKey; label: string; days?: number }[] = [
 export default function ReportsScreen() {
   const { readings, petProfile, importReadingsBatch } = useApp();
   const [period, setPeriod] = useState<PeriodKey>('30d');
-  const [exportingType, setExportingType] = useState<'pdf' | 'csv' | null>(null);
+  const [exportingType, setExportingType] = useState<'pdf' | 'print' | 'csv' | null>(null);
   const [importing, setImporting] = useState(false);
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [importPreview, setImportPreview] = useState<CsvImportPreview | null>(null);
@@ -70,6 +75,24 @@ export default function ReportsScreen() {
     } catch (err) {
       Alert.alert(
         'Erro ao gerar PDF',
+        err instanceof Error ? err.message : 'Tente novamente.'
+      );
+    } finally {
+      setExportingType(null);
+    }
+  };
+
+  const handlePrintPdf = async () => {
+    if (filteredReadings.length === 0) {
+      Alert.alert('Sem medições', 'Não há medições neste período para imprimir.');
+      return;
+    }
+    setExportingType('print');
+    try {
+      await printPdfReport(filteredReadings, petProfile, activePeriod.label);
+    } catch (err) {
+      Alert.alert(
+        'Erro ao abrir impressão',
         err instanceof Error ? err.message : 'Tente novamente.'
       );
     } finally {
@@ -212,6 +235,19 @@ export default function ReportsScreen() {
           </Pressable>
 
           <Pressable
+            onPress={handlePrintPdf}
+            disabled={exportingType !== null}
+            style={styles.secondaryBtn}
+          >
+            {exportingType === 'print' ? (
+              <ActivityIndicator color={COLORS.primaryDark} />
+            ) : (
+              <Printer size={18} color={COLORS.primaryDark} />
+            )}
+            <Text style={styles.secondaryBtnText}>Imprimir / Salvar PDF</Text>
+          </Pressable>
+
+          <Pressable
             onPress={handleExportCsv}
             disabled={exportingType !== null}
             style={styles.secondaryBtn}
@@ -233,7 +269,8 @@ export default function ReportsScreen() {
           </View>
           <Text style={styles.helperText}>
             No Google Sheets, toque em Arquivo → Fazer download → Valores separados por
-            vírgula (.csv). Depois selecione o arquivo abaixo.
+            vírgula (.csv). O app reconhece automaticamente a planilha completa (mesmo com
+            colunas extras) e move informações adicionais para Observações.
           </Text>
 
           <Pressable onPress={handlePickCsv} style={styles.secondaryBtn}>
@@ -270,6 +307,11 @@ export default function ReportsScreen() {
                   <Text style={styles.sampleMeds} numberOfLines={2}>
                     {formatMedicationsSummary(r.medications) || 'Sem medicações'}
                   </Text>
+                  {r.notes ? (
+                    <Text style={styles.sampleNotes} numberOfLines={2}>
+                      Obs.: {r.notes}
+                    </Text>
+                  ) : null}
                 </View>
               ))}
 
@@ -470,6 +512,12 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: COLORS.textSecondary,
     marginTop: 2,
+  },
+  sampleNotes: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+    marginTop: 2,
+    fontStyle: 'italic',
   },
   previewActions: {
     flexDirection: 'row',
