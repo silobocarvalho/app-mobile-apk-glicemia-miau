@@ -75,7 +75,12 @@ interface AppContextValue {
   removePreset: (id: string) => Promise<void>;
   updatePetProfile: (profile: PetProfile) => Promise<void>;
   syncNow: () => Promise<void>;
-  clearCloudAndResync: () => Promise<{ success: boolean; error: string | null }>;
+  clearCloudAndResync: () => Promise<{
+    success: boolean;
+    backupId: string | null;
+    backedUpReadings: number;
+    error: string | null;
+  }>;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -209,39 +214,69 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const clearCloudAndResync = useCallback(async (): Promise<{
     success: boolean;
+    backupId: string | null;
+    backedUpReadings: number;
     error: string | null;
   }> => {
     if (syncingRef.current) {
-      return { success: false, error: 'Aguarde a sincronização atual terminar.' };
+      return {
+        success: false,
+        backupId: null,
+        backedUpReadings: 0,
+        error: 'Aguarde a sincronização atual terminar.',
+      };
     }
     if (!isFirebaseConfigured) {
-      return { success: false, error: 'Firebase não configurado.' };
+      return {
+        success: false,
+        backupId: null,
+        backedUpReadings: 0,
+        error: 'Firebase não configurado.',
+      };
     }
     const activeUser = userRef.current;
     if (!activeUser) {
-      return { success: false, error: 'Entre na sua conta antes de limpar a nuvem.' };
+      return {
+        success: false,
+        backupId: null,
+        backedUpReadings: 0,
+        error: 'Entre na sua conta antes de limpar a nuvem.',
+      };
     }
     if (!isOnlineRef.current) {
-      return { success: false, error: 'Sem conexão com a internet.' };
+      return {
+        success: false,
+        backupId: null,
+        backedUpReadings: 0,
+        error: 'Sem conexão com a internet.',
+      };
     }
     const engine = getEngine();
     if (!engine) {
-      return { success: false, error: 'Firebase indisponível.' };
+      return {
+        success: false,
+        backupId: null,
+        backedUpReadings: 0,
+        error: 'Firebase indisponível.',
+      };
     }
 
     syncingRef.current = true;
     setSyncState('syncing');
     setLastError(null);
     setSyncProgress({
-      phase: 'clearing',
+      phase: 'backing_up',
       totalToSend: 0,
       sentCount: 0,
       remainingCount: 0,
-      message: 'Limpando registros da nuvem...',
+      message: 'Criando backup compactado na nuvem antes de limpar...',
     });
 
     let clearSuccess = false;
     let clearError: string | null = null;
+    let backupId: string | null = null;
+    let backedUpReadings = 0;
+
     try {
       const clearResult = await engine.clearCloudAndResetLocal(activeUser.uid, (progress) => {
         setSyncProgress(progress);
@@ -253,6 +288,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         clearError = clearResult.error;
       } else {
         clearSuccess = true;
+        backupId = clearResult.backupId;
+        backedUpReadings = clearResult.backedUpReadings;
       }
     } finally {
       syncingRef.current = false;
@@ -261,9 +298,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     if (clearSuccess) {
       await syncNow();
-      return { success: true, error: null };
+      return { success: true, backupId, backedUpReadings, error: null };
     }
-    return { success: false, error: clearError };
+    return { success: false, backupId: null, backedUpReadings: 0, error: clearError };
   }, [getEngine, refreshLocalData, syncNow]);
 
   // Initial SQLite load

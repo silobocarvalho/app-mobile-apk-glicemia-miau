@@ -75,17 +75,22 @@ export default function SettingsScreen() {
   const handleClearCloudAndResync = () => {
     if (isSyncing) return;
     Alert.alert(
-      'Limpar nuvem e reenviar?',
-      'Os registros salvos no celular NÃO serão apagados. Todos os documentos na nuvem serão removidos e reenviados do zero de forma limpa.',
+      'Fazer backup, limpar nuvem e reenviar?',
+      'Antes de apagar qualquer dado da nuvem, o app salva automaticamente um backup compactado (JSON) em users/.../backups no Firestore. Se o backup falhar, nada será apagado. Os registros do seu celular também não são apagados.',
       [
         { text: 'Cancelar', style: 'cancel' },
         {
-          text: 'Limpar e reenviar',
+          text: 'Backup e reenviar',
           style: 'destructive',
           onPress: () => {
             void clearCloudAndResync().then((res) => {
               if (!res.success && res.error) {
                 Alert.alert('Erro', res.error);
+              } else if (res.success && res.backupId) {
+                Alert.alert(
+                  'Backup salvo e sincronizado',
+                  `Backup compactado criado na nuvem:\n${res.backupId}\n(${res.backedUpReadings} medições salvas)`
+                );
               }
             });
           },
@@ -264,7 +269,7 @@ export default function SettingsScreen() {
               >
                 <Trash2 size={15} color={COLORS.danger} />
                 <Text style={styles.resetCloudBtnText}>
-                  Limpar nuvem e reenviar do celular
+                  Fazer backup, limpar nuvem e reenviar
                 </Text>
               </Pressable>
             </View>

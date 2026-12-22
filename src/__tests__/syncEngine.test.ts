@@ -1,6 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 
-import { CloudSyncStore, LocalSyncStore, SyncEngine } from '@/services/syncEngine';
+import { ClearCloudSummary, CloudSyncStore, LocalSyncStore, SyncEngine } from '@/services/syncEngine';
 import { MedicationPreset, Reading } from '@/types/models';
 
 class MemoryLocalStore implements LocalSyncStore {
@@ -67,7 +67,9 @@ class MemoryLocalStore implements LocalSyncStore {
 class MemoryCloudStore implements CloudSyncStore {
   readings = new Map<string, Reading>();
   presets = new Map<string, MedicationPreset>();
+  backups = new Map<string, { readings: Reading[]; presets: MedicationPreset[] }>();
   shouldFail = false;
+  shouldFailBackup = false;
 
   async pushReadings(_userId: string, items: Reading[]): Promise<void> {
     if (this.shouldFail) throw new Error('Sem conexão com a internet');
@@ -89,12 +91,26 @@ class MemoryCloudStore implements CloudSyncStore {
     return Array.from(this.presets.values()).filter((p) => p.updatedAt > sinceMs);
   }
 
-  async clearCloudData(_userId: string): Promise<number> {
-    if (this.shouldFail) throw new Error('Sem conexão com a internet');
-    const count = this.readings.size + this.presets.size;
+  async clearCloudData(_userId: string): Promise<ClearCloudSummary> {
+    if (this.shouldFail || this.shouldFailBackup) {
+      throw new Error('Falha ao salvar backup na nuvem');
+    }
+    const readingsList = Array.from(this.readings.values());
+    const presetsList = Array.from(this.presets.values());
+    let backupId: string | null = null;
+    if (readingsList.length > 0 || presetsList.length > 0) {
+      backupId = 'backup-test-1';
+      this.backups.set(backupId, { readings: readingsList, presets: presetsList });
+    }
+    const deletedCount = readingsList.length + presetsList.length;
     this.readings.clear();
     this.presets.clear();
-    return count;
+    return {
+      deletedCount,
+      backupId,
+      backedUpReadings: readingsList.length,
+      backedUpPresets: presetsList.length,
+    };
   }
 }
 
@@ -205,7 +221,7 @@ describe('SyncEngine', () => {
     expect(snapshots).toContainEqual({ sent: 60, remaining: 0 });
   });
 
-  test('clears cloud data and resets local readings back to pending', async () => {
+  test('saves compact backup BEFORE clearing cloud data and resets local state', async () => {
     const local = new MemoryLocalStore();
     const cloud = new MemoryCloudStore();
     const engine = new SyncEngine(local, cloud, () => 12000);
@@ -217,9 +233,30 @@ describe('SyncEngine', () => {
     const clearRes = await engine.clearCloudAndResetLocal('user-1');
 
     expect(clearRes.success).toBe(true);
+    expect(clearRes.backupId).toBe('backup-test-1');
+    expect(clearRes.backedUpReadings).toBe(1);
     expect(clearRes.deletedCount).toBe(1);
+    expect(cloud.backups.get('backup-test-1')?.readings).toHaveLength(1);
     expect(cloud.readings.size).toBe(0);
     expect(local.readings.get('r1')?.syncStatus).toBe('pending');
     expect(local.lastSyncAt).toBe(0);
+  });
+
+  test('aborts cloud cleanup when backup fails so nothing is deleted', async () => {
+    const local = new MemoryLocalStore();
+    const cloud = new MemoryCloudStore();
+    cloud.shouldFailBackup = true;
+    const engine = new SyncEngine(local, cloud, () => 12000);
+
+    local.readings.set('r1', makeReading({ id: 'r1', syncStatus: 'synced' }));
+    cloud.readings.set('r1', makeReading({ id: 'r1', syncStatus: 'synced' }));
+    local.lastSyncAt = 5000;
+
+    const clearRes = await engine.clearCloudAndResetLocal('user-1');
+
+    expect(clearRes.success).toBe(false);
+    expect(cloud.readings.size).toBe(1);
+    expect(local.readings.get('r1')?.syncStatus).toBe('synced');
+    expect(local.lastSyncAt).toBe(5000);
   });
 });

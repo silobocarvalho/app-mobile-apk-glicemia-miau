@@ -69,7 +69,13 @@ export type SyncEngineState =
   | 'error';
 
 export interface SyncProgress {
-  phase: 'preparing' | 'pushing_readings' | 'pushing_presets' | 'pulling' | 'clearing';
+  phase:
+    | 'preparing'
+    | 'pushing_readings'
+    | 'pushing_presets'
+    | 'pulling'
+    | 'backing_up'
+    | 'clearing';
   totalToSend: number;
   sentCount: number;
   remainingCount: number;

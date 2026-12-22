@@ -22,6 +22,8 @@ export function SyncBadge({ summary, onPress }: SyncBadgeProps) {
     label =
       summary.progress && summary.progress.totalToSend > 0
         ? `Enviando ${summary.progress.sentCount}/${summary.progress.totalToSend}`
+        : summary.progress?.phase === 'backing_up'
+        ? 'Criando backup...'
         : summary.progress?.phase === 'clearing'
         ? 'Limpando nuvem...'
         : 'Sincronizando...';

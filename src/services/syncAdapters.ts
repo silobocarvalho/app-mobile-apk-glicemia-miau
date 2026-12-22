@@ -21,8 +21,9 @@ import {
   markReadingsSyncError,
   upsertReadingsFromCloud,
 } from '@/db/readingsRepository';
-import { CloudSyncStore, LocalSyncStore } from '@/services/syncEngine';
+import { ClearCloudSummary, CloudSyncStore, LocalSyncStore } from '@/services/syncEngine';
 import { MedicationEntry, MedicationPreset, Reading } from '@/types/models';
+import { buildCompactBackupDocuments } from '@/utils/backupSerializer';
 
 const LAST_SYNC_META_KEY = 'last_sync_at';
 
@@ -167,27 +168,92 @@ export class FirestoreCloudStore implements CloudSyncStore {
     return results;
   }
 
-  async clearCloudData(userId: string): Promise<number> {
-    let deletedCount = 0;
-    const collections = ['readings', 'presets'] as const;
+  async clearCloudData(userId: string): Promise<ClearCloudSummary> {
+    // 1. Read ALL current cloud readings and presets before deleting anything
+    const readingsCol = collection(this.db, 'users', userId, 'readings');
+    const presetsCol = collection(this.db, 'users', userId, 'presets');
 
-    for (const colName of collections) {
-      const colRef = collection(this.db, 'users', userId, colName);
-      const snapshot = await getDocs(colRef);
-      const docs = snapshot.docs;
-      const chunkSize = 400;
+    const [readingsSnap, presetsSnap] = await Promise.all([
+      getDocs(readingsCol),
+      getDocs(presetsCol),
+    ]);
 
-      for (let i = 0; i < docs.length; i += chunkSize) {
-        const batch = writeBatch(this.db);
-        const slice = docs.slice(i, i + chunkSize);
-        for (const docSnap of slice) {
-          batch.delete(docSnap.ref);
-        }
-        await batch.commit();
-        deletedCount += slice.length;
+    const readingsToBackup: Reading[] = readingsSnap.docs.map((docSnap) => {
+      const data = docSnap.data();
+      const medications: MedicationEntry[] = Array.isArray(data.medications)
+        ? data.medications
+            .filter((item): item is Record<string, unknown> => !!item && typeof item === 'object')
+            .map((item) => ({
+              id: typeof item.id === 'string' ? item.id : `${docSnap.id}-med`,
+              name: typeof item.name === 'string' ? item.name : '',
+              dose: typeof item.dose === 'string' ? item.dose : '',
+            }))
+            .filter((m) => m.name.trim().length > 0)
+        : [];
+      return {
+        id: typeof data.id === 'string' ? data.id : docSnap.id,
+        date: String(data.date ?? ''),
+        time: String(data.time ?? ''),
+        measuredAt: Number(data.measuredAt ?? 0),
+        glucoseMgDl: Number(data.glucoseMgDl ?? 0),
+        medications,
+        notes: typeof data.notes === 'string' ? data.notes : '',
+        syncStatus: 'synced',
+        createdAt: Number(data.createdAt ?? data.updatedAt ?? 0),
+        updatedAt: Number(data.updatedAt ?? 0),
+        deletedAt: typeof data.deletedAt === 'number' ? data.deletedAt : null,
+      };
+    });
+
+    const presetsToBackup: MedicationPreset[] = presetsSnap.docs.map((docSnap) => {
+      const data = docSnap.data();
+      return {
+        id: typeof data.id === 'string' ? data.id : docSnap.id,
+        name: String(data.name ?? ''),
+        defaultDose: typeof data.defaultDose === 'string' ? data.defaultDose : '',
+        active: data.active !== false,
+        sortOrder: Number(data.sortOrder ?? 0),
+        updatedAt: Number(data.updatedAt ?? 0),
+        deletedAt: typeof data.deletedAt === 'number' ? data.deletedAt : null,
+      };
+    });
+
+    // 2. Save compact JSON backup under users/{uid}/backups FIRST (never touched by cleanup).
+    //    If this write fails, an exception is thrown and ZERO documents are deleted.
+    let backupId: string | null = null;
+    if (readingsToBackup.length > 0 || presetsToBackup.length > 0) {
+      const backupDocs = buildCompactBackupDocuments(readingsToBackup, presetsToBackup);
+      backupId = backupDocs[0].id;
+      const backupBatch = writeBatch(this.db);
+      for (const bDoc of backupDocs) {
+        const ref = doc(this.db, 'users', userId, 'backups', bDoc.id);
+        backupBatch.set(ref, bDoc);
       }
+      await backupBatch.commit();
     }
 
-    return deletedCount;
+    // 3. Only after backup commit succeeded, delete docs from readings & presets.
+    let deletedCount = 0;
+    const allRefs = [
+      ...readingsSnap.docs.map((d) => d.ref),
+      ...presetsSnap.docs.map((d) => d.ref),
+    ];
+    const chunkSize = 400;
+    for (let i = 0; i < allRefs.length; i += chunkSize) {
+      const batch = writeBatch(this.db);
+      const slice = allRefs.slice(i, i + chunkSize);
+      for (const ref of slice) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+      deletedCount += slice.length;
+    }
+
+    return {
+      deletedCount,
+      backupId,
+      backedUpReadings: readingsToBackup.length,
+      backedUpPresets: presetsToBackup.length,
+    };
   }
 }

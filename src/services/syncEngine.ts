@@ -12,12 +12,19 @@ export interface LocalSyncStore {
   resetSyncState?(): Promise<void>;
 }
 
+export interface ClearCloudSummary {
+  deletedCount: number;
+  backupId: string | null;
+  backedUpReadings: number;
+  backedUpPresets: number;
+}
+
 export interface CloudSyncStore {
   pushReadings(userId: string, readings: Reading[]): Promise<void>;
   pullReadingsSince(userId: string, sinceMs: number): Promise<Reading[]>;
   pushPresets(userId: string, presets: MedicationPreset[]): Promise<void>;
   pullPresetsSince(userId: string, sinceMs: number): Promise<MedicationPreset[]>;
-  clearCloudData?(userId: string): Promise<number>;
+  clearCloudData?(userId: string): Promise<ClearCloudSummary>;
 }
 
 export interface SyncResult {
@@ -33,6 +40,9 @@ export interface SyncResult {
 export interface ClearCloudResult {
   success: boolean;
   deletedCount: number;
+  backupId: string | null;
+  backedUpReadings: number;
+  backedUpPresets: number;
   error: string | null;
 }
 
@@ -265,6 +275,9 @@ export class SyncEngine {
       return {
         success: false,
         deletedCount: 0,
+        backupId: null,
+        backedUpReadings: 0,
+        backedUpPresets: 0,
         error: 'Aguarde a sincronização atual terminar.',
       };
     }
@@ -272,6 +285,9 @@ export class SyncEngine {
       return {
         success: false,
         deletedCount: 0,
+        backupId: null,
+        backedUpReadings: 0,
+        backedUpPresets: 0,
         error: 'Limpeza da nuvem não suportada neste adaptador.',
       };
     }
@@ -279,25 +295,35 @@ export class SyncEngine {
     this.isSyncing = true;
     try {
       onProgress?.({
-        phase: 'clearing',
+        phase: 'backing_up',
         totalToSend: 0,
         sentCount: 0,
         remainingCount: 0,
-        message: 'Limpando registros da nuvem...',
+        message: 'Criando backup compactado na nuvem antes de limpar...',
       });
 
-      const deletedCount = await withTimeout(
+      const summary = await withTimeout(
         this.cloud.clearCloudData(userId),
-        this.requestTimeoutMs * 2,
-        'Tempo limite ao limpar registros da nuvem.'
+        this.requestTimeoutMs * 3,
+        'Tempo limite ao criar backup e limpar registros da nuvem.'
       );
 
       await this.local.resetSyncState();
-      return { success: true, deletedCount, error: null };
+      return {
+        success: true,
+        deletedCount: summary.deletedCount,
+        backupId: summary.backupId,
+        backedUpReadings: summary.backedUpReadings,
+        backedUpPresets: summary.backedUpPresets,
+        error: null,
+      };
     } catch (err) {
       return {
         success: false,
         deletedCount: 0,
+        backupId: null,
+        backedUpReadings: 0,
+        backedUpPresets: 0,
         error: err instanceof Error ? err.message : 'Erro ao limpar registros da nuvem.',
       };
     } finally {
