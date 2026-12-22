@@ -6,7 +6,7 @@ import {
   initializeAuth,
   type Persistence,
 } from 'firebase/auth';
-import { Firestore, getFirestore } from 'firebase/firestore';
+import { Firestore, getFirestore, initializeFirestore } from 'firebase/firestore';
 import { Platform } from 'react-native';
 
 const firebaseConfig = {
@@ -72,6 +72,21 @@ export function getFirebaseDb(): Firestore | null {
   const app = getFirebaseApp();
   if (!app) return null;
   if (cachedDb) return cachedDb;
-  cachedDb = getFirestore(app);
+
+  if (Platform.OS === 'web') {
+    cachedDb = getFirestore(app);
+    return cachedDb;
+  }
+
+  try {
+    // WebChannel streaming can stall silently in React Native / Expo Go.
+    // Force HTTP long polling for reliable batch writes and queries on Android/iOS.
+    cachedDb = initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+    });
+  } catch {
+    // Already initialized (e.g. Fast Refresh)
+    cachedDb = getFirestore(app);
+  }
   return cachedDb;
 }

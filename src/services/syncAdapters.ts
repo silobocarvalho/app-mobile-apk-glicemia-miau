@@ -16,6 +16,7 @@ import {
 } from '@/db/presetsRepository';
 import {
   getPendingReadings,
+  markAllReadingsPending,
   markReadingsSynced,
   markReadingsSyncError,
   upsertReadingsFromCloud,
@@ -59,6 +60,11 @@ export class SqliteLocalStore implements LocalSyncStore {
 
   async setLastSyncAt(timestampMs: number): Promise<void> {
     await setMeta(LAST_SYNC_META_KEY, String(Math.round(timestampMs)));
+  }
+
+  async resetSyncState(): Promise<void> {
+    await markAllReadingsPending();
+    await setMeta(LAST_SYNC_META_KEY, '0');
   }
 }
 
@@ -159,5 +165,29 @@ export class FirestoreCloudStore implements CloudSyncStore {
     });
 
     return results;
+  }
+
+  async clearCloudData(userId: string): Promise<number> {
+    let deletedCount = 0;
+    const collections = ['readings', 'presets'] as const;
+
+    for (const colName of collections) {
+      const colRef = collection(this.db, 'users', userId, colName);
+      const snapshot = await getDocs(colRef);
+      const docs = snapshot.docs;
+      const chunkSize = 400;
+
+      for (let i = 0; i < docs.length; i += chunkSize) {
+        const batch = writeBatch(this.db);
+        const slice = docs.slice(i, i + chunkSize);
+        for (const docSnap of slice) {
+          batch.delete(docSnap.ref);
+        }
+        await batch.commit();
+        deletedCount += slice.length;
+      }
+    }
+
+    return deletedCount;
   }
 }

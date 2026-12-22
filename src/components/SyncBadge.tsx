@@ -16,8 +16,15 @@ export function SyncBadge({ summary, onPress }: SyncBadgeProps) {
   let fg: string = '#15803D';
   let icon: React.ReactNode = <CloudCheck size={14} color={fg} />;
 
-  if (summary.state === 'syncing') {
-    label = 'Sincronizando...';
+  const isSyncing = summary.state === 'syncing';
+
+  if (isSyncing) {
+    label =
+      summary.progress && summary.progress.totalToSend > 0
+        ? `Enviando ${summary.progress.sentCount}/${summary.progress.totalToSend}`
+        : summary.progress?.phase === 'clearing'
+        ? 'Limpando nuvem...'
+        : 'Sincronizando...';
     bg = COLORS.primarySoft;
     fg = COLORS.primaryDark;
     icon = <ActivityIndicator size="small" color={fg} />;
@@ -59,11 +66,12 @@ export function SyncBadge({ summary, onPress }: SyncBadgeProps) {
 
   return (
     <Pressable
-      onPress={onPress}
+      onPress={isSyncing ? undefined : onPress}
+      disabled={isSyncing}
       style={({ pressed }) => [
         styles.badge,
         { backgroundColor: bg },
-        pressed && onPress ? styles.pressed : null,
+        pressed && onPress && !isSyncing ? styles.pressed : null,
       ]}
       accessibilityRole="button"
       accessibilityLabel={`Status de sincronização: ${label}`}

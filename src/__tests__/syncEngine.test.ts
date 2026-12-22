@@ -55,6 +55,13 @@ class MemoryLocalStore implements LocalSyncStore {
   async setLastSyncAt(timestampMs: number): Promise<void> {
     this.lastSyncAt = timestampMs;
   }
+
+  async resetSyncState(): Promise<void> {
+    for (const [id, r] of this.readings.entries()) {
+      this.readings.set(id, { ...r, syncStatus: 'pending' });
+    }
+    this.lastSyncAt = 0;
+  }
 }
 
 class MemoryCloudStore implements CloudSyncStore {
@@ -80,6 +87,14 @@ class MemoryCloudStore implements CloudSyncStore {
   async pullPresetsSince(_userId: string, sinceMs: number): Promise<MedicationPreset[]> {
     if (this.shouldFail) throw new Error('Sem conexão com a internet');
     return Array.from(this.presets.values()).filter((p) => p.updatedAt > sinceMs);
+  }
+
+  async clearCloudData(_userId: string): Promise<number> {
+    if (this.shouldFail) throw new Error('Sem conexão com a internet');
+    const count = this.readings.size + this.presets.size;
+    this.readings.clear();
+    this.presets.clear();
+    return count;
   }
 }
 
@@ -164,5 +179,47 @@ describe('SyncEngine', () => {
     // r3 pulled from cloud
     expect(local.readings.get('r3')?.glucoseMgDl).toBe(165);
     expect(local.readings.get('r3')?.syncStatus).toBe('synced');
+  });
+
+  test('reports incremental progress across 25-item batches', async () => {
+    const local = new MemoryLocalStore();
+    const cloud = new MemoryCloudStore();
+    const engine = new SyncEngine(local, cloud, () => 10000);
+
+    for (let i = 1; i <= 60; i++) {
+      local.readings.set(`r${i}`, makeReading({ id: `r${i}`, updatedAt: i }));
+    }
+
+    const snapshots: { sent: number; remaining: number }[] = [];
+    const result = await engine.sync('user-1', (progress) => {
+      if (progress.phase === 'pushing_readings' && progress.sentCount > 0) {
+        snapshots.push({ sent: progress.sentCount, remaining: progress.remainingCount });
+      }
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.pushedReadings).toBe(60);
+    expect(cloud.readings.size).toBe(60);
+    expect(snapshots).toContainEqual({ sent: 25, remaining: 35 });
+    expect(snapshots).toContainEqual({ sent: 50, remaining: 10 });
+    expect(snapshots).toContainEqual({ sent: 60, remaining: 0 });
+  });
+
+  test('clears cloud data and resets local readings back to pending', async () => {
+    const local = new MemoryLocalStore();
+    const cloud = new MemoryCloudStore();
+    const engine = new SyncEngine(local, cloud, () => 12000);
+
+    local.readings.set('r1', makeReading({ id: 'r1', syncStatus: 'synced' }));
+    cloud.readings.set('r1', makeReading({ id: 'r1', syncStatus: 'synced' }));
+    local.lastSyncAt = 5000;
+
+    const clearRes = await engine.clearCloudAndResetLocal('user-1');
+
+    expect(clearRes.success).toBe(true);
+    expect(clearRes.deletedCount).toBe(1);
+    expect(cloud.readings.size).toBe(0);
+    expect(local.readings.get('r1')?.syncStatus).toBe('pending');
+    expect(local.lastSyncAt).toBe(0);
   });
 });

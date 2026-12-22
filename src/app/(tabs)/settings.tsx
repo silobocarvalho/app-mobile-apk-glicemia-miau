@@ -10,6 +10,7 @@ import {
 } from 'lucide-react-native';
 import React, { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Pressable,
   ScrollView,
@@ -32,6 +33,7 @@ export default function SettingsScreen() {
     firebaseConfigured,
     syncSummary,
     syncNow,
+    clearCloudAndResync,
     signIn,
     signUp,
     signOut,
@@ -63,6 +65,34 @@ export default function SettingsScreen() {
   }, [petProfile]);
 
   const activePresets = presets.filter((p) => !p.deletedAt);
+  const isSyncing = syncSummary.state === 'syncing';
+  const progress = syncSummary.progress;
+  const progressPercent =
+    progress && progress.totalToSend > 0
+      ? Math.min(100, Math.round((progress.sentCount / progress.totalToSend) * 100))
+      : 0;
+
+  const handleClearCloudAndResync = () => {
+    if (isSyncing) return;
+    Alert.alert(
+      'Limpar nuvem e reenviar?',
+      'Os registros salvos no celular NÃO serão apagados. Todos os documentos na nuvem serão removidos e reenviados do zero de forma limpa.',
+      [
+        { text: 'Cancelar', style: 'cancel' },
+        {
+          text: 'Limpar e reenviar',
+          style: 'destructive',
+          onPress: () => {
+            void clearCloudAndResync().then((res) => {
+              if (!res.success && res.error) {
+                Alert.alert('Erro', res.error);
+              }
+            });
+          },
+        },
+      ]
+    );
+  };
 
   const handleAuth = async (mode: 'signin' | 'signup') => {
     if (!email.trim() || password.length < 6) {
@@ -150,9 +180,27 @@ export default function SettingsScreen() {
               <Text style={styles.metaText}>
                 Conta conectada: <Text style={styles.bold}>{user.email}</Text>
               </Text>
-              <Text style={styles.metaText}>
-                Pendentes de envio: <Text style={styles.bold}>{syncSummary.pendingCount}</Text>
-              </Text>
+
+              <View style={styles.syncCountersRow}>
+                <View style={styles.syncCounterCard}>
+                  <Text style={styles.syncCounterLabel}>Enviados na nuvem</Text>
+                  <Text style={[styles.syncCounterValue, { color: '#15803D' }]}>
+                    {syncSummary.syncedCount}
+                  </Text>
+                </View>
+                <View style={styles.syncCounterCard}>
+                  <Text style={styles.syncCounterLabel}>Pendentes de envio</Text>
+                  <Text
+                    style={[
+                      styles.syncCounterValue,
+                      { color: syncSummary.pendingCount > 0 ? '#B45309' : COLORS.text },
+                    ]}
+                  >
+                    {syncSummary.pendingCount}
+                  </Text>
+                </View>
+              </View>
+
               <Text style={styles.metaText}>
                 Última sincronização:{' '}
                 <Text style={styles.bold}>
@@ -161,6 +209,23 @@ export default function SettingsScreen() {
                     : 'Ainda não realizada'}
                 </Text>
               </Text>
+
+              {isSyncing && progress ? (
+                <View style={styles.progressBox}>
+                  <View style={styles.progressHeader}>
+                    <ActivityIndicator size="small" color={COLORS.primaryDark} />
+                    <Text style={styles.progressText}>{progress.message}</Text>
+                  </View>
+                  {progress.totalToSend > 0 ? (
+                    <View style={styles.progressTrack}>
+                      <View
+                        style={[styles.progressFill, { width: `${progressPercent}%` }]}
+                      />
+                    </View>
+                  ) : null}
+                </View>
+              ) : null}
+
               {syncSummary.lastError ? (
                 <Text style={[styles.metaText, { color: COLORS.danger }]}>
                   Último erro: {syncSummary.lastError}
@@ -168,15 +233,40 @@ export default function SettingsScreen() {
               ) : null}
 
               <View style={styles.btnRow}>
-                <Pressable onPress={() => void syncNow()} style={styles.primaryBtnFlex}>
-                  <RefreshCw size={16} color={COLORS.textInverse} />
-                  <Text style={styles.primaryBtnText}>Sincronizar agora</Text>
+                <Pressable
+                  onPress={() => void syncNow()}
+                  disabled={isSyncing}
+                  style={[styles.primaryBtnFlex, isSyncing && styles.btnDisabled]}
+                >
+                  {isSyncing ? (
+                    <ActivityIndicator size="small" color={COLORS.textInverse} />
+                  ) : (
+                    <RefreshCw size={16} color={COLORS.textInverse} />
+                  )}
+                  <Text style={styles.primaryBtnText}>
+                    {isSyncing ? 'Sincronizando...' : 'Sincronizar agora'}
+                  </Text>
                 </Pressable>
-                <Pressable onPress={() => void signOut()} style={styles.outlineBtn}>
+                <Pressable
+                  onPress={() => void signOut()}
+                  disabled={isSyncing}
+                  style={[styles.outlineBtn, isSyncing && styles.btnDisabled]}
+                >
                   <LogOut size={16} color={COLORS.textSecondary} />
                   <Text style={styles.outlineBtnText}>Sair</Text>
                 </Pressable>
               </View>
+
+              <Pressable
+                onPress={handleClearCloudAndResync}
+                disabled={isSyncing}
+                style={[styles.resetCloudBtn, isSyncing && styles.btnDisabled]}
+              >
+                <Trash2 size={15} color={COLORS.danger} />
+                <Text style={styles.resetCloudBtnText}>
+                  Limpar nuvem e reenviar do celular
+                </Text>
+              </Pressable>
             </View>
           ) : (
             <View style={styles.authForm}>
@@ -386,7 +476,80 @@ const styles = StyleSheet.create({
     lineHeight: 18,
   },
   signedInBox: {
+    gap: 8,
+  },
+  syncCountersRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginVertical: 2,
+  },
+  syncCounterCard: {
+    flex: 1,
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  syncCounterLabel: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+  },
+  syncCounterValue: {
+    fontSize: 20,
+    fontWeight: '800',
+    marginTop: 2,
+  },
+  progressBox: {
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  progressHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  progressText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.primaryDark,
+  },
+  progressTrack: {
+    height: 7,
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+    backgroundColor: COLORS.primary,
+  },
+  btnDisabled: {
+    opacity: 0.55,
+  },
+  resetCloudBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
     gap: 6,
+    backgroundColor: COLORS.dangerSoft,
+    borderRadius: 10,
+    paddingVertical: 10,
+    marginTop: 2,
+  },
+  resetCloudBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: COLORS.danger,
   },
   metaText: {
     fontSize: 13,

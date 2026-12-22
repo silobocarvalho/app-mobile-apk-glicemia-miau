@@ -29,6 +29,7 @@ import {
 import {
   bulkImportReadings,
   countPendingReadings,
+  countSyncedReadings,
   createReading,
   listReadings,
   softDeleteReading,
@@ -44,6 +45,7 @@ import {
   PetProfile,
   Reading,
   ReadingInput,
+  SyncProgress,
   SyncSummary,
 } from '@/types/models';
 
@@ -73,6 +75,7 @@ interface AppContextValue {
   removePreset: (id: string) => Promise<void>;
   updatePetProfile: (profile: PetProfile) => Promise<void>;
   syncNow: () => Promise<void>;
+  clearCloudAndResync: () => Promise<{ success: boolean; error: string | null }>;
   signIn: (email: string, password: string) => Promise<void>;
   signUp: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -90,6 +93,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isOnline, setIsOnline] = useState(true);
   const [pendingCount, setPendingCount] = useState(0);
+  const [syncedCount, setSyncedCount] = useState(0);
+  const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
   const [syncState, setSyncState] = useState<SyncSummary['state']>(
     isFirebaseConfigured ? 'unauthenticated' : 'unconfigured'
@@ -98,6 +103,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const userRef = useRef<User | null>(null);
   const isOnlineRef = useRef<boolean>(true);
+  const syncingRef = useRef<boolean>(false);
   const syncEngineRef = useRef<SyncEngine | null>(null);
 
   useEffect(() => {
@@ -118,24 +124,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const refreshLocalData = useCallback(async () => {
-    const [loadedReadings, loadedPresets, loadedProfile, pending, rawLastSync] = await Promise.all([
-      listReadings(),
-      listMedicationPresets(true),
-      getPetProfile(),
-      countPendingReadings(),
-      getMeta(LAST_SYNC_META_KEY),
-    ]);
+    const [loadedReadings, loadedPresets, loadedProfile, pending, synced, rawLastSync] =
+      await Promise.all([
+        listReadings(),
+        listMedicationPresets(true),
+        getPetProfile(),
+        countPendingReadings(),
+        countSyncedReadings(),
+        getMeta(LAST_SYNC_META_KEY),
+      ]);
     setReadings(loadedReadings);
     setPresets(loadedPresets);
     setPetProfile(loadedProfile);
     setPendingCount(pending);
+    setSyncedCount(synced);
     if (rawLastSync) {
       const parsed = Number.parseInt(rawLastSync, 10);
-      if (Number.isFinite(parsed)) setLastSyncAt(parsed);
+      if (Number.isFinite(parsed) && parsed > 0) setLastSyncAt(parsed);
+      else if (parsed === 0) setLastSyncAt(null);
     }
   }, []);
 
   const syncNow = useCallback(async () => {
+    if (syncingRef.current) return;
+
     if (!isFirebaseConfigured) {
       setSyncState('unconfigured');
       return;
@@ -160,20 +172,99 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     if (engine.running) return;
 
+    syncingRef.current = true;
     setSyncState('syncing');
     setLastError(null);
-    const result = await engine.sync(activeUser.uid);
-    await refreshLocalData();
+    setSyncProgress({
+      phase: 'preparing',
+      totalToSend: 0,
+      sentCount: 0,
+      remainingCount: 0,
+      message: 'Preparando sincronização...',
+    });
 
-    if (result.success) {
-      setLastSyncAt(result.lastSyncAt);
-      setSyncState('idle');
-      setLastError(null);
-    } else {
-      setSyncState(isOnlineRef.current ? 'error' : 'offline');
-      setLastError(result.error);
+    try {
+      const result = await engine.sync(activeUser.uid, (progress) => {
+        setSyncProgress(progress);
+        if (progress.phase === 'pushing_readings' && progress.totalToSend > 0) {
+          setPendingCount(progress.remainingCount);
+          void countSyncedReadings().then((c) => setSyncedCount(c));
+        }
+      });
+      await refreshLocalData();
+
+      if (result.success) {
+        setLastSyncAt(result.lastSyncAt);
+        setSyncState('idle');
+        setLastError(null);
+      } else {
+        setSyncState(isOnlineRef.current ? 'error' : 'offline');
+        setLastError(result.error);
+      }
+    } finally {
+      syncingRef.current = false;
+      setSyncProgress(null);
     }
   }, [getEngine, refreshLocalData]);
+
+  const clearCloudAndResync = useCallback(async (): Promise<{
+    success: boolean;
+    error: string | null;
+  }> => {
+    if (syncingRef.current) {
+      return { success: false, error: 'Aguarde a sincronização atual terminar.' };
+    }
+    if (!isFirebaseConfigured) {
+      return { success: false, error: 'Firebase não configurado.' };
+    }
+    const activeUser = userRef.current;
+    if (!activeUser) {
+      return { success: false, error: 'Entre na sua conta antes de limpar a nuvem.' };
+    }
+    if (!isOnlineRef.current) {
+      return { success: false, error: 'Sem conexão com a internet.' };
+    }
+    const engine = getEngine();
+    if (!engine) {
+      return { success: false, error: 'Firebase indisponível.' };
+    }
+
+    syncingRef.current = true;
+    setSyncState('syncing');
+    setLastError(null);
+    setSyncProgress({
+      phase: 'clearing',
+      totalToSend: 0,
+      sentCount: 0,
+      remainingCount: 0,
+      message: 'Limpando registros da nuvem...',
+    });
+
+    let clearSuccess = false;
+    let clearError: string | null = null;
+    try {
+      const clearResult = await engine.clearCloudAndResetLocal(activeUser.uid, (progress) => {
+        setSyncProgress(progress);
+      });
+      await refreshLocalData();
+      if (!clearResult.success) {
+        setSyncState('error');
+        setLastError(clearResult.error);
+        clearError = clearResult.error;
+      } else {
+        clearSuccess = true;
+      }
+    } finally {
+      syncingRef.current = false;
+      setSyncProgress(null);
+    }
+
+    if (clearSuccess) {
+      await syncNow();
+      return { success: true, error: null };
+    }
+    return { success: false, error: clearError };
+  }, [getEngine, refreshLocalData, syncNow]);
 
   // Initial SQLite load
   useEffect(() => {
@@ -341,10 +432,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ? 'offline'
         : syncState,
       pendingCount,
+      syncedCount,
       lastSyncAt,
       lastError,
+      progress: syncProgress,
     }),
-    [isOnline, lastError, lastSyncAt, pendingCount, syncState, user]
+    [isOnline, lastError, lastSyncAt, pendingCount, syncedCount, syncProgress, syncState, user]
   );
 
   const value = useMemo<AppContextValue>(
@@ -366,6 +459,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       removePreset,
       updatePetProfile,
       syncNow,
+      clearCloudAndResync,
       signIn,
       signUp,
       signOut,
@@ -387,6 +481,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       removePreset,
       updatePetProfile,
       syncNow,
+      clearCloudAndResync,
       signIn,
       signUp,
       signOut,

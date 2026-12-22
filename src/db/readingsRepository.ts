@@ -259,6 +259,19 @@ export async function countPendingReadings(): Promise<number> {
   return row?.count ?? 0;
 }
 
+export async function countSyncedReadings(): Promise<number> {
+  const db = await getDatabase();
+  const row = await db.getFirstAsync<{ count: number }>(
+    "SELECT COUNT(*) as count FROM readings WHERE deleted_at IS NULL AND sync_status = 'synced'"
+  );
+  return row?.count ?? 0;
+}
+
+export async function markAllReadingsPending(): Promise<void> {
+  const db = await getDatabase();
+  await db.runAsync("UPDATE readings SET sync_status = 'pending'");
+}
+
 export async function markReadingsSynced(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const db = await getDatabase();

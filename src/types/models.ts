@@ -68,11 +68,21 @@ export type SyncEngineState =
   | 'unauthenticated'
   | 'error';
 
+export interface SyncProgress {
+  phase: 'preparing' | 'pushing_readings' | 'pushing_presets' | 'pulling' | 'clearing';
+  totalToSend: number;
+  sentCount: number;
+  remainingCount: number;
+  message: string;
+}
+
 export interface SyncSummary {
   state: SyncEngineState;
   pendingCount: number;
+  syncedCount: number;
   lastSyncAt: number | null;
   lastError: string | null;
+  progress: SyncProgress | null;
 }
 
 export interface InvalidCsvRow {

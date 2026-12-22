@@ -1,4 +1,4 @@
-import { MedicationPreset, Reading } from '@/types/models';
+import { MedicationPreset, Reading, SyncProgress } from '@/types/models';
 
 export interface LocalSyncStore {
   getPendingReadings(): Promise<Reading[]>;
@@ -9,6 +9,7 @@ export interface LocalSyncStore {
   upsertPresetsFromCloud(presets: MedicationPreset[]): Promise<void>;
   getLastSyncAt(): Promise<number | null>;
   setLastSyncAt(timestampMs: number): Promise<void>;
+  resetSyncState?(): Promise<void>;
 }
 
 export interface CloudSyncStore {
@@ -16,6 +17,7 @@ export interface CloudSyncStore {
   pullReadingsSince(userId: string, sinceMs: number): Promise<Reading[]>;
   pushPresets(userId: string, presets: MedicationPreset[]): Promise<void>;
   pullPresetsSince(userId: string, sinceMs: number): Promise<MedicationPreset[]>;
+  clearCloudData?(userId: string): Promise<number>;
 }
 
 export interface SyncResult {
@@ -28,7 +30,15 @@ export interface SyncResult {
   error: string | null;
 }
 
-const MAX_BATCH_SIZE = 400;
+export interface ClearCloudResult {
+  success: boolean;
+  deletedCount: number;
+  error: string | null;
+}
+
+const READING_BATCH_SIZE = 25;
+const PRESET_BATCH_SIZE = 100;
+const DEFAULT_CLOUD_TIMEOUT_MS = 25000;
 
 function chunkArray<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -38,8 +48,29 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  if (timeoutMs <= 0) return promise;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(message));
+    }, timeoutMs);
+
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
- * Offline-first Push/Pull SyncEngine with decoupled storage adapters.
+ * Offline-first Push/Pull SyncEngine with decoupled storage adapters,
+ * live progress reporting, small fast batches, and per-request timeouts.
  * Guarantees local pending readings are never discarded on network errors.
  */
 export class SyncEngine {
@@ -48,14 +79,18 @@ export class SyncEngine {
   constructor(
     private readonly local: LocalSyncStore,
     private readonly cloud: CloudSyncStore,
-    private readonly now: () => number = () => Date.now()
+    private readonly now: () => number = () => Date.now(),
+    private readonly requestTimeoutMs: number = DEFAULT_CLOUD_TIMEOUT_MS
   ) {}
 
   get running(): boolean {
     return this.isSyncing;
   }
 
-  async sync(userId: string): Promise<SyncResult> {
+  async sync(
+    userId: string,
+    onProgress?: (progress: SyncProgress) => void
+  ): Promise<SyncResult> {
     if (this.isSyncing) {
       return {
         success: false,
@@ -77,16 +112,46 @@ export class SyncEngine {
     try {
       const previousSyncAt = (await this.local.getLastSyncAt()) ?? 0;
 
-      // 1. Push pending local readings in safe Firestore batch chunks
+      onProgress?.({
+        phase: 'preparing',
+        totalToSend: 0,
+        sentCount: 0,
+        remainingCount: 0,
+        message: 'Preparando sincronização...',
+      });
+
+      // 1. Push pending local readings in small fast batches for live UI progress
       const pending = await this.local.getPendingReadings();
-      if (pending.length > 0) {
-        const chunks = chunkArray(pending, MAX_BATCH_SIZE);
+      const totalToSend = pending.length;
+
+      if (totalToSend > 0) {
+        const chunks = chunkArray(pending, READING_BATCH_SIZE);
         for (const chunk of chunks) {
+          onProgress?.({
+            phase: 'pushing_readings',
+            totalToSend,
+            sentCount: pushedReadings,
+            remainingCount: totalToSend - pushedReadings,
+            message: `Enviando medições (${pushedReadings} de ${totalToSend})...`,
+          });
+
           const ids = chunk.map((r) => r.id);
           try {
-            await this.cloud.pushReadings(userId, chunk);
+            await withTimeout(
+              this.cloud.pushReadings(userId, chunk),
+              this.requestTimeoutMs,
+              'Tempo limite ao enviar medições. Verifique sua conexão e tente novamente.'
+            );
             await this.local.markReadingsSynced(ids);
             pushedReadings += chunk.length;
+
+            onProgress?.({
+              phase: 'pushing_readings',
+              totalToSend,
+              sentCount: pushedReadings,
+              remainingCount: totalToSend - pushedReadings,
+              message: `Enviando medições (${pushedReadings} de ${totalToSend})...`,
+            });
           } catch (pushError) {
             await this.local.markReadingsSyncError(ids);
             throw pushError;
@@ -102,22 +167,50 @@ export class SyncEngine {
           : allPresets.filter((p) => p.updatedAt > previousSyncAt);
 
       if (presetsToPush.length > 0) {
-        const presetChunks = chunkArray(presetsToPush, MAX_BATCH_SIZE);
+        onProgress?.({
+          phase: 'pushing_presets',
+          totalToSend,
+          sentCount: pushedReadings,
+          remainingCount: 0,
+          message: 'Sincronizando medicações rápidas...',
+        });
+
+        const presetChunks = chunkArray(presetsToPush, PRESET_BATCH_SIZE);
         for (const chunk of presetChunks) {
-          await this.cloud.pushPresets(userId, chunk);
+          await withTimeout(
+            this.cloud.pushPresets(userId, chunk),
+            this.requestTimeoutMs,
+            'Tempo limite ao enviar medicações rápidas.'
+          );
           pushedPresets += chunk.length;
         }
       }
 
       // 3. Pull remote readings modified since previous sync
-      const remoteReadings = await this.cloud.pullReadingsSince(userId, previousSyncAt);
+      onProgress?.({
+        phase: 'pulling',
+        totalToSend,
+        sentCount: pushedReadings,
+        remainingCount: 0,
+        message: 'Verificando atualizações na nuvem...',
+      });
+
+      const remoteReadings = await withTimeout(
+        this.cloud.pullReadingsSince(userId, previousSyncAt),
+        this.requestTimeoutMs,
+        'Tempo limite ao buscar medições na nuvem.'
+      );
       if (remoteReadings.length > 0) {
         await this.local.upsertReadingsFromCloud(remoteReadings);
         pulledReadings = remoteReadings.length;
       }
 
       // 4. Pull remote presets modified since previous sync
-      const remotePresets = await this.cloud.pullPresetsSince(userId, previousSyncAt);
+      const remotePresets = await withTimeout(
+        this.cloud.pullPresetsSince(userId, previousSyncAt),
+        this.requestTimeoutMs,
+        'Tempo limite ao buscar medicações na nuvem.'
+      );
       if (remotePresets.length > 0) {
         await this.local.upsertPresetsFromCloud(remotePresets);
         pulledPresets = remotePresets.length;
@@ -154,6 +247,58 @@ export class SyncEngine {
         pulledPresets,
         lastSyncAt: await this.local.getLastSyncAt(),
         error: message,
+      };
+    } finally {
+      this.isSyncing = false;
+    }
+  }
+
+  /**
+   * Deletes all remote Firestore documents for this user and resets local records
+   * back to 'pending' so a clean full re-upload can be performed.
+   */
+  async clearCloudAndResetLocal(
+    userId: string,
+    onProgress?: (progress: SyncProgress) => void
+  ): Promise<ClearCloudResult> {
+    if (this.isSyncing) {
+      return {
+        success: false,
+        deletedCount: 0,
+        error: 'Aguarde a sincronização atual terminar.',
+      };
+    }
+    if (!this.cloud.clearCloudData || !this.local.resetSyncState) {
+      return {
+        success: false,
+        deletedCount: 0,
+        error: 'Limpeza da nuvem não suportada neste adaptador.',
+      };
+    }
+
+    this.isSyncing = true;
+    try {
+      onProgress?.({
+        phase: 'clearing',
+        totalToSend: 0,
+        sentCount: 0,
+        remainingCount: 0,
+        message: 'Limpando registros da nuvem...',
+      });
+
+      const deletedCount = await withTimeout(
+        this.cloud.clearCloudData(userId),
+        this.requestTimeoutMs * 2,
+        'Tempo limite ao limpar registros da nuvem.'
+      );
+
+      await this.local.resetSyncState();
+      return { success: true, deletedCount, error: null };
+    } catch (err) {
+      return {
+        success: false,
+        deletedCount: 0,
+        error: err instanceof Error ? err.message : 'Erro ao limpar registros da nuvem.',
       };
     } finally {
       this.isSyncing = false;
