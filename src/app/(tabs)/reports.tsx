@@ -2,6 +2,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import {
   CheckCircle2,
+  ClipboardPaste,
   FileSpreadsheet,
   FileText,
   Printer,
@@ -12,10 +13,12 @@ import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -50,6 +53,8 @@ export default function ReportsScreen() {
   const [importing, setImporting] = useState(false);
   const [selectedFileName, setSelectedFileName] = useState<string | null>(null);
   const [importPreview, setImportPreview] = useState<CsvImportPreview | null>(null);
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pastedCsv, setPastedCsv] = useState('');
 
   const activePeriod = PERIODS.find((p) => p.key === period) ?? PERIODS[3];
 
@@ -118,17 +123,38 @@ export default function ReportsScreen() {
     }
   };
 
+  const readPickedAssetText = async (
+    asset: DocumentPicker.DocumentPickerAsset
+  ): Promise<string> => {
+    // Web returns a native browser File object
+    if (asset.file && typeof asset.file.text === 'function') {
+      return await asset.file.text();
+    }
+    try {
+      const file = new File(asset.uri);
+      return await file.text();
+    } catch {
+      const response = await fetch(asset.uri);
+      if (!response.ok) {
+        throw new Error(`Não foi possível ler o arquivo selecionado (status ${response.status}).`);
+      }
+      return await response.text();
+    }
+  };
+
   const handlePickCsv = async () => {
     try {
+      // On Android, copyToCacheDirectory: true copies to context.cacheDir/DocumentPicker/
+      // which is outside Expo Go's experience-scoped FileSystem sandbox and fails with
+      // "Missing read permission". Keeping it false returns the granted SAF content:// URI.
       const result = await DocumentPicker.getDocumentAsync({
         type: ['text/csv', 'text/comma-separated-values', 'text/plain', '*/*'],
-        copyToCacheDirectory: true,
+        copyToCacheDirectory: Platform.OS === 'ios',
       });
       if (result.canceled || !result.assets?.[0]) return;
 
       const asset = result.assets[0];
-      const file = new File(asset.uri);
-      const csvText = await file.text();
+      const csvText = await readPickedAssetText(asset);
       const existingKeys = await getExistingDedupeKeys();
       const preview = parseGoogleSheetsCsv(csvText, existingKeys);
 
@@ -138,6 +164,25 @@ export default function ReportsScreen() {
       Alert.alert(
         'Erro ao ler arquivo',
         err instanceof Error ? err.message : 'Verifique se selecionou um arquivo .csv válido.'
+      );
+    }
+  };
+
+  const handleAnalyzePastedCsv = async () => {
+    if (!pastedCsv.trim()) {
+      Alert.alert('Texto vazio', 'Cole o conteúdo do CSV antes de analisar.');
+      return;
+    }
+    try {
+      const existingKeys = await getExistingDedupeKeys();
+      const preview = parseGoogleSheetsCsv(pastedCsv, existingKeys);
+      setSelectedFileName('texto-colado.csv');
+      setImportPreview(preview);
+      setShowPasteBox(false);
+    } catch (err) {
+      Alert.alert(
+        'Erro ao analisar CSV',
+        err instanceof Error ? err.message : 'Verifique o conteúdo colado.'
       );
     }
   };
@@ -277,6 +322,36 @@ export default function ReportsScreen() {
             <FileSpreadsheet size={18} color={COLORS.primaryDark} />
             <Text style={styles.secondaryBtnText}>Selecionar arquivo CSV</Text>
           </Pressable>
+
+          <Pressable
+            onPress={() => setShowPasteBox((prev) => !prev)}
+            style={styles.pasteToggleBtn}
+          >
+            <ClipboardPaste size={15} color={COLORS.textSecondary} />
+            <Text style={styles.pasteToggleText}>
+              {showPasteBox ? 'Ocultar campo de texto' : 'Ou colar conteúdo CSV'}
+            </Text>
+          </Pressable>
+
+          {showPasteBox ? (
+            <View style={styles.pasteBox}>
+              <TextInput
+                value={pastedCsv}
+                onChangeText={setPastedCsv}
+                placeholder="Cole aqui o texto do seu arquivo .csv..."
+                placeholderTextColor={COLORS.textMuted}
+                multiline
+                numberOfLines={5}
+                textAlignVertical="top"
+                autoCapitalize="none"
+                autoCorrect={false}
+                style={styles.pasteInput}
+              />
+              <Pressable onPress={handleAnalyzePastedCsv} style={styles.primaryBtn}>
+                <Text style={styles.primaryBtnText}>Analisar CSV colado</Text>
+              </Pressable>
+            </View>
+          ) : null}
 
           {importPreview ? (
             <View style={styles.previewBox}>
@@ -550,5 +625,30 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: COLORS.textInverse,
+  },
+  pasteToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 6,
+  },
+  pasteToggleText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: COLORS.textSecondary,
+  },
+  pasteBox: {
+    gap: 8,
+  },
+  pasteInput: {
+    backgroundColor: COLORS.background,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 12,
+    color: COLORS.text,
+    minHeight: 110,
   },
 });
